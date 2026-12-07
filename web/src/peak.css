@@ -1,0 +1,94 @@
+.peak-head,
+.peak-team,
+.peak-team h3 {
+  display: flex;
+  align-items: center;
+}
+
+.peak-head {
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.peak-head h2 {
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+}
+
+.peak-head [role="status"],
+.peak-instruction {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.peak-lineups {
+  display: grid;
+}
+
+.peak-lineups.revealed {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.peak-lineup {
+  min-width: 0;
+  padding: 12px 16px;
+  --team-ink: var(--blue);
+  --team-line: #3e5371;
+}
+
+.peak-lineup.red {
+  --team-ink: var(--red);
+  --team-line: #644750;
+}
+
+.peak-lineups.revealed .peak-lineup + .peak-lineup {
+  border-inline-start: 1px solid var(--line);
+}
+
+.peak-team {
+  justify-content: space-between;
+  max-width: 520px;
+  margin-block-end: 8px;
+}
+
+.peak-team h3 {
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.peak-side-mark {
+  width: 3px;
+  height: 15px;
+  border-radius: 2px;
+  background: var(--team-ink);
+}
+
+.peak-team > span {
+  color: var(--muted);
+  font: 11px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.peak-board .board-pick-slots {
+  max-width: 520px;
+  direction: ltr;
+}
+
+.peak-instruction {
+  margin: 0;
+  padding: 0 16px 12px;
+}
+
+@media (max-width: 600px) {
+  .peak-lineups.revealed { grid-template-columns: minmax(0, 1fr); }
+  .peak-lineups.revealed .peak-lineup + .peak-lineup {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--line);
+  }
+}

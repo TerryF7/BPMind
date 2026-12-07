@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  canChooseNextSide, currentTurns, finishGame, getScore, isPeak, newSeries, recordHero,
+  restoreSeries, seriesFormats, seriesWinner, unavailableReason, type BestOf, type Series, type Team,
+} from "../src/series.ts";
+
+const hero = (id: number) => ({ id: String(id), name: `英雄${id}` });
+
+function fillGame(series: Series): Series {
+  const offset = 1000 * (series.games.length + 1);
+  const total = currentTurns(series).length;
+  assert.ok(total > 0);
+  while (series.history.length < total) {
+    series = recordHero(series, hero(offset + series.history.length + 1));
+  }
+  return series;
+}
+
+function splitGames(series: Series, count: number): Series {
+  for (let i = 0; i < count; i++) {
+    series = finishGame(fillGame(series), i % 2 === 0 ? "A" : "B");
+  }
+  return series;
+}
+
+test("global picks follow team identity after a side change; bans last only for the current game", () => {
+  // A picks form 581 on blue. B picks 1006. A's ban of 1001 expires after this game.
+  let game = newSeries(3, true);
+  for (let i = 1; i <= 4; i++) game = recordHero(game, hero(1000 + i));
+  game = recordHero(game, hero(581));
+  const next = { ...finishGame(fillGame(game), "A"), blueTeam: "B" as const };
+  assert.equal(unavailableReason(next, hero(585)), "对手用过不用禁");
+  assert.throws(() => recordHero(next, hero(581)), /对手用过不用禁/);
+  assert.equal(unavailableReason(next, hero(1006)), null);
+  let draft = recordHero(next, hero(1001));
+  assert.equal(unavailableReason(draft, hero(1006)), "对手用过不用禁");
+  for (const id of [2001, 2002, 2003]) draft = recordHero(draft, hero(id));
+  assert.equal(unavailableReason(draft, hero(1006)), "己方用过，不可选");
+  assert.throws(() => recordHero(draft, hero(1006)), /不可选/);
+  assert.equal(recordHero(draft, hero(585)).history.at(-1)?.heroId, "585");
+  draft = recordHero(draft, hero(3001));
+  assert.equal(unavailableReason(draft, hero(582)), "己方用过，不可选");
+  assert.deepEqual(restoreSeries(draft), draft);
+});
+
+test("local bans distinguish forms and match stable IDs; ordinary picks consume all forms", () => {
+  let s = recordHero(newSeries(), hero(581));
+  assert.equal(unavailableReason(s, { id: "581", name: "新名称" }), "本局已禁");
+  for (const id of [582, 44, 45]) s = recordHero(s, hero(id));
+  assert.equal(unavailableReason(s, hero(583)), null);
+  s = recordHero(s, hero(583));
+  assert.equal(unavailableReason(s, hero(585)), "本局已选");
+});
+
+test("an ordinary series without global BP has a fresh pool in every game", () => {
+  const s = finishGame(fillGame(newSeries(3, false)), "B");
+  assert.equal(s.bestOf, 3);
+  assert.equal(s.globalBP, false);
+  assert.equal(s.blueTeam, "A");
+  assert.equal(unavailableReason(s, hero(1006)), null);
+  const next = [1001, 1002, 1003, 1004, 1005, 1006].reduce((acc, id) => recordHero(acc, hero(id)), s);
+  assert.equal(next.history[5].heroId, "1006");
+  assert.deepEqual(restoreSeries(next), next);
+});
+
+test("planned sides survive reload, preserve the completed game's sides and expire at series end", () => {
+  const first = { ...fillGame(newSeries()), nextBlueTeam: "B" as const };
+  assert.deepEqual(restoreSeries(JSON.parse(JSON.stringify(first))), first);
+  const second = finishGame(first, "A");
+  assert.equal(second.games[0].blueTeam, "A");
+  assert.equal(second.blueTeam, "B");
+  assert.equal(second.nextBlueTeam, undefined);
+
+  const secondWithPlan = { ...fillGame(second), nextBlueTeam: "A" as const };
+  const decider = finishGame(secondWithPlan, "B");
+  assert.equal(decider.blueTeam, "A");
+  assert.equal(canChooseNextSide(decider), false);
+  const finished = finishGame(secondWithPlan, "A");
+  assert.equal(seriesWinner(finished), "A");
+  assert.equal(finished.blueTeam, "B");
+  assert.equal(canChooseNextSide(finished), false);
+  assert.equal(finished.nextBlueTeam, undefined);
+  assert.deepEqual(restoreSeries({ ...finished, nextBlueTeam: "A" }), finished);
+});
+
+for (const bestOf of seriesFormats) {
+  test(`BO${bestOf} completes on a majority, without changing earlier snapshots`, () => {
+    for (const winner of ["A", "B"] as const) {
+      let s = newSeries(bestOf, true);
+      const wins = Math.floor(bestOf / 2) + 1;
+      for (let i = 0; i < wins; i++) {
+        assert.equal(seriesWinner(s), null);
+        assert.equal(isPeak(s), false);
+        const before = fillGame(s);
+        assert.throws(() => recordHero(before, hero(99)), /已完成/);
+        assert.throws(() => finishGame(before, "C" as Team), /获胜队伍/);
+        s = finishGame(before, winner);
+        assert.equal(before.history.length, 20);
+        assert.equal(before.games.length, i);
+      }
+      assert.equal(getScore(s)[winner], wins);
+      assert.equal(seriesWinner(s), winner);
+      assert.deepEqual(s.history, []);
+      assert.deepEqual(currentTurns(s), []);
+      assert.equal(unavailableReason(s, hero(1005)), null);
+      assert.throws(() => recordHero(s, hero(1)), /系列赛已结束/);
+      assert.throws(() => finishGame(s, winner), /系列赛已结束/);
+      assert.deepEqual(restoreSeries(s), s);
+    }
+  });
+}
+
+test("only global BO7 at 3–3 enters a blind mirror draft", () => {
+  for (const bestOf of seriesFormats) {
+    for (const globalBP of [false, true]) {
+      const atTie = splitGames(newSeries(bestOf, globalBP), bestOf - 1);
+      const peak = bestOf === 7 && globalBP;
+      assert.equal(isPeak(atTie), peak);
+      assert.equal(currentTurns(atTie).length, peak ? 10 : 20);
+    }
+  }
+  let s = splitGames(newSeries(7, true), 6);
+  const ids = [581, 1005, 1006, 1007, 1008];
+  for (const team of ["blue", "red"] as const) {
+    for (const [i, id] of ids.entries()) {
+      assert.deepEqual(currentTurns(s)[s.history.length], { kind: "pick", side: team, phase: 0 });
+      assert.equal(unavailableReason(s, hero(id)), null);
+      s = recordHero(s, hero(id));
+      if (i === 0) {
+        assert.throws(() => recordHero(s, hero(582)), /本局已选/);
+        assert.equal(unavailableReason(s, hero(id)), "本局已选");
+      }
+    }
+  }
+  s = finishGame(s, "B");
+  assert.deepEqual(getScore(s), { A: 3, B: 4 });
+  assert.deepEqual(restoreSeries(JSON.parse(JSON.stringify(s))), s);
+});
+
+test("legacy arrays migrate to a new BO3; damaged or impossible saves reset atomically", () => {
+  const single = recordHero(newSeries(), hero(10));
+  assert.equal(single.globalBP, true);
+  assert.deepEqual(restoreSeries(single.history), single);
+  assert.throws(() => newSeries(2 as BestOf), /配置无效/);
+  assert.throws(() => finishGame(single, "A"), /先完成/);
+  const afterOne = finishGame(fillGame(newSeries(3, true)), "A");
+  const game = afterOne.games[0];
+  const winner = finishGame(fillGame(afterOne), "A");
+  const forgedHistory = [1001, 1002, 1003, 1004, 1005].reduce(
+    (s, id) => recordHero(s, hero(id)), newSeries(),
+  ).history;
+  const invalid = [
+    false, null, "bad", { ...single, bestOf: 4 }, { ...single, globalBP: 0 },
+    { ...single, blueTeam: "blue" }, { ...single, history: {} },
+    [{ ...single.history[0], phase: 1 }], [{ ...single.history[0], heroId: "02" }],
+    { ...afterOne, games: [{ ...game, winner: "red" }] },
+    { ...afterOne, games: [{ ...game, history: game.history.slice(0, -1) }] },
+    { ...afterOne, history: forgedHistory },
+    { ...winner, games: [...winner.games, game] },
+    { ...winner, history: single.history },
+  ];
+  for (const value of invalid) assert.deepEqual(restoreSeries(value), newSeries());
+});
