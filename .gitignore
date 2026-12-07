@@ -1,5 +1,9 @@
 .DS_Store
 
+# Local project guides
+/AGENTS.md
+/DESIGN.md
+
 # Python virtual environments and caches
 .venv/
 venv/
@@ -10,15 +14,21 @@ __pycache__/
 .mypy_cache/
 .hypothesis/
 
-# Python build artifacts
+# Build artifacts
 build/
 dist/
 *.egg-info/
+*.tsbuildinfo
 
 # Local environment files
 .env
 .env.*
 !.env.example
 
-# Raw datasets
+# Raw datasets and generated hero assets
 /data/raw/
+/web/public/hero-data/
+
+# Frontend dependencies and caches
+node_modules/
+/web/.vite/
