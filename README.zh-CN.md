@@ -1,4 +1,4 @@
-# DraftMind
+# BPMind
 
 [English](README.md)
 

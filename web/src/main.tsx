@@ -14,15 +14,14 @@ import { PeakBoard } from "./PeakBoard";
 import { SeriesControls } from "./SeriesControls";
 import "./style.css";
 
-const storageKey = "draftmind:kpl-2026-01:series:v1";
-const oldStorageKey = "draftmind:kpl-2026-01:single-game:v1";
+const storageKey = "bpmind:kpl-2026-01:series:v1";
 const sideName = { blue: "蓝方", red: "红方" };
 const kindName = { ban: "禁用", pick: "选择" };
 const pageName = { draft: "BP 模拟", heroes: "英雄图鉴" };
 
 function loadSeries() {
   try {
-    return restoreSeries(JSON.parse(localStorage.getItem(storageKey) ?? localStorage.getItem(oldStorageKey) ?? "null"));
+    return restoreSeries(JSON.parse(localStorage.getItem(storageKey) ?? "null"));
   } catch {
     return newSeries();
   }
@@ -49,7 +48,7 @@ function App() {
   const heroes = new Map(catalog?.heroes.map(h => [h.id, h]));
 
   useEffect(() => {
-    document.title = `DraftMind · ${pageName[tab]}`;
+    document.title = `BPMind · ${pageName[tab]}`;
   }, [tab]);
 
   useEffect(() => {
@@ -134,7 +133,7 @@ function App() {
   return <>
     <a className="skip" href="#content">跳至工作区</a>
     <header className="topbar"><div className="top-inner">
-      <div className="brand"><img src={`${import.meta.env.BASE_URL}mark.svg`} alt="" width="32" height="32" /><span>DraftMind</span></div>
+      <div className="brand"><img src={`${import.meta.env.BASE_URL}mark.svg`} alt="" width="32" height="32" /><span>BPMind</span></div>
       <nav aria-label="主导航"><button className={tab === "draft" ? "active" : ""} aria-current={tab === "draft" ? "page" : undefined} onClick={() => navigate("draft")}><LayoutDashboard size={15} />{pageName.draft}</button>
         <button className={tab === "heroes" ? "active" : ""} aria-current={tab === "heroes" ? "page" : undefined} onClick={() => navigate("heroes")}><Grid2X2 size={15}/>{pageName.heroes}</button></nav>
       <GamePicker/>
@@ -166,7 +165,7 @@ function App() {
       {tab === "heroes" ? library : !winner && <div className="draft-pool">
         {library}{error && <p className="error" role="alert">{error}</p>}
       </div>}
-      <footer><span><Monitor size={13} aria-hidden="true" />{persisted ? "BP 进度已保存到此浏览器" : "当前 BP 进度仅在本页保留"}</span><span>DraftMind</span></footer>
+      <footer><span><Monitor size={13} aria-hidden="true" />{persisted ? "BP 进度已保存到此浏览器" : "当前 BP 进度仅在本页保留"}</span><span>BPMind</span></footer>
     </main>
     <dialog ref={rules} aria-labelledby="rules-title"><div className="dialog-body"><div className="dialog-head"><h2 id="rules-title"><Flag size={19} />禁选规则</h2><button className="icon-button" aria-label="关闭规则说明" onClick={() => rules.current?.close()}><X size={18} /></button></div>
       <p>采用 2026 年 1 月版 KPL 规则中的普通局手序。双方各禁用 5 次、选择 5 次，共 20 手。</p>

@@ -39,7 +39,7 @@ ANNOUNCEMENTS = (NEWS_API + "?p0=18&p1=searchNewsKeywordsList&page=1&pagesize=32
                  "&order=sIdxTime&source=web_pc&type=iTag&id=656")
 CHINA = ZoneInfo("Asia/Shanghai")
 IMAGE_HOST = "game-1255653016.file.myqcloud.com"
-USER_AGENT = "DraftMind/1.0 (official public hero catalog refresh)"
+USER_AGENT = "BPMind/1.0 (official public hero catalog refresh)"
 ROLES = {"1": "战士", "2": "法师", "3": "坦克", "4": "刺客", "5": "射手", "6": "辅助"}
 LANES = {"对抗路", "打野", "中路", "发育路", "游走"}
 EVENT_GUESTS = {"632", "648", "633", "652", "630", "649", "631", "635", "640"}
@@ -92,7 +92,7 @@ def read(url, policies, **kwargs):
     parts = urlsplit(url)
     policy = policies.get(parts.netloc)
     if parts.scheme != "https" or policy is None or not all(
-        policy.can_fetch(agent, url) for agent in ("DraftMind", "OpenAI", "GPTBot", "ChatGPT-User")
+        policy.can_fetch(agent, url) for agent in ("BPMind", "OpenAI", "GPTBot", "ChatGPT-User")
     ):
         raise ValueError(f"Access policy does not permit {url}")
     return download(url, **kwargs)
