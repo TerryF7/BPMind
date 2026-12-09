@@ -1,34 +1,49 @@
+# OS & editor files
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
 
-# Local project guides
-/AGENTS.md
-/DESIGN.md
+# Local guides, internal docs & exploratory scripts
+AGENTS.md
+CLAUDE.md
+DESIGN.md
+ARCHITECTURE.md
+docs/*
+!docs/kpl-examples.sql
+research/
 
-# Python virtual environments and caches
-.venv/
-venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-.hypothesis/
-
-# Build artifacts
-build/
-dist/
-*.egg-info/
-*.tsbuildinfo
-
-# Local environment files
+# Local environment & secrets
 .env
 .env.*
 !.env.example
 
-# Raw datasets and generated hero assets
-/data/raw/
-/web/public/hero-data/
+# Logs
+*.log
 
-# Frontend dependencies and caches
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Node, Vite & TypeScript
 node_modules/
-/web/.vite/
+.vite/
+build/
+dist/
+*.tsbuildinfo
+
+# Local datasets & generated assets
+data/
+web/public/hero-data/
