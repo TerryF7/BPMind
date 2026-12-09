@@ -14,6 +14,7 @@ from uuid import uuid4
 from . import dataset_matches, dataset_news, dataset_peak, dataset_versions
 
 ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES_SQL = Path(__file__).resolve().with_name("dataset_examples.sql")
 
 
 def export_csv(db, directory):
@@ -41,7 +42,7 @@ def export_csv(db, directory):
 
 
 def verify_examples(db):
-    text = (ROOT / "docs/kpl-examples.sql").read_text()
+    text = EXAMPLES_SQL.read_text()
     pending, results = "", []
     for line in text.splitlines(keepends=True):
         pending += line
@@ -73,7 +74,7 @@ def write_snapshot(archive, directory):
             raise ValueError(f"SQLite 完整性检查失败：{bad_fk}")
         examples = verify_examples(db)
         counts = export_csv(db, directory / "csv")
-        sources = sorted((ROOT / "bpmind").glob("dataset*.py")) + [ROOT / "docs/kpl-examples.sql"]
+        sources = sorted((ROOT / "bpmind").glob("dataset*.py")) + [EXAMPLES_SQL]
         source_hashes = {}
         for source in sources:
             with source.open("rb") as file:
