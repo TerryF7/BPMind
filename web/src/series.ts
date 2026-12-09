@@ -4,18 +4,20 @@ export type { Side };
 export type Team = "A" | "B";
 export const seriesFormats = [1, 3, 5, 7] as const;
 export type BestOf = typeof seriesFormats[number];
+export const peakLineupSize = 5;
 export type Series = {
   bestOf: BestOf;
   globalBP: boolean;
   blueTeam: Team;
   nextBlueTeam?: Team;
+  peakOnly?: boolean;
   history: Action[];
   games: { blueTeam: Team; history: Action[]; winner: Team }[];
 };
 
 // In a blind decider each lineup is private. The order is for local entry only.
 const peakTurns: readonly Turn[] = (["blue", "red"] as const).flatMap(side =>
-  Array.from({ length: 5 }, () => ({ side, kind: "pick" as const, phase: 0 })),
+  Array.from({ length: peakLineupSize }, () => ({ side, kind: "pick" as const, phase: 0 })),
 );
 
 function isBestOf(value: unknown): value is BestOf {
@@ -39,8 +41,17 @@ export function newSeries(bestOf: BestOf = 3, globalBP = true): Series {
   return { bestOf, globalBP, blueTeam: "A", history: [], games: [] };
 }
 
+export function newPeakSeries(blueTeam: Team = "A"): Series {
+  if (!isTeam(blueTeam)) throw new Error("蓝红方队伍无效。");
+  return { bestOf: 7, globalBP: true, peakOnly: true, blueTeam, history: [], games: [] };
+}
+
+export function seriesGameNumber(series: Series): number {
+  return series.peakOnly ? 7 : series.games.length + 1;
+}
+
 export function getScore(series: Series): Record<Team, number> {
-  const score = { A: 0, B: 0 };
+  const score = series.peakOnly ? { A: 3, B: 3 } : { A: 0, B: 0 };
   for (const game of series.games) score[game.winner]++;
   return score;
 }
@@ -53,11 +64,14 @@ export function seriesWinner(series: Series): Team | null {
 }
 
 export function canChooseNextSide(series: Series): boolean {
+  if (series.peakOnly) return false;
   return series.games.length + 1 < series.bestOf && !seriesWinner(series);
 }
 
 export function isPeak(series: Series): boolean {
-  if (series.bestOf !== 7 || !series.globalBP || series.games.length !== 6) return false;
+  if (series.bestOf !== 7 || !series.globalBP) return false;
+  if (series.peakOnly) return series.games.length === 0;
+  if (series.games.length !== 6) return false;
   const score = getScore(series);
   return score.A === 3 && score.B === 3;
 }
@@ -65,6 +79,19 @@ export function isPeak(series: Series): boolean {
 export function currentTurns(series: Series): readonly Turn[] {
   if (seriesWinner(series)) return [];
   return isPeak(series) ? peakTurns : turns;
+}
+
+export function consecutiveTurnCount(series: Series): number {
+  const schedule = currentTurns(series);
+  const first = schedule[series.history.length];
+  if (!first) return 0;
+  let count = 1;
+  while (series.history.length + count < schedule.length) {
+    const next = schedule[series.history.length + count];
+    if (next.side !== first.side || next.kind !== first.kind || next.phase !== first.phase) break;
+    count++;
+  }
+  return count;
 }
 
 export function unavailableReason(series: Series, hero: Hero): string | null {
@@ -87,6 +114,46 @@ export function unavailableReason(series: Series, hero: Hero): string | null {
   );
   if (!usedBefore) return null;
   return turn.kind === "pick" ? "己方用过，不可选" : "对手用过不用禁";
+}
+
+export function peakLineupConflict(draft: readonly Hero[], hero: Hero): string | null {
+  for (const picked of draft) {
+    if (picked.id === hero.id) return null;
+    if (actionUsesHero({ side: "blue", kind: "pick", phase: 0, heroId: picked.id, hero: picked.name }, hero)) {
+      return "己方已选其他形态";
+    }
+  }
+  return null;
+}
+
+export function recordPeakLineup(series: Series, side: Side, lineup: readonly Hero[]): Series {
+  if (seriesWinner(series)) throw new Error("系列赛已结束。");
+  if (!isPeak(series)) throw new Error("当前小局不是巅峰对决。");
+  const expectedStart = side === "blue" ? 0 : peakLineupSize;
+  const base = side === "blue" && series.history.length < peakLineupSize ? { ...series, history: [] }
+    : side === "red" && series.history.length >= peakLineupSize && series.history.length < peakLineupSize * 2
+      ? { ...series, history: series.history.slice(0, peakLineupSize) }
+      : null;
+  if (!base || base.history.length !== expectedStart) {
+    throw new Error(side === "blue" ? "蓝方巅峰阵容已锁定。" : "请先锁定蓝方 5 人阵容。");
+  }
+  if (lineup.length !== peakLineupSize) throw new Error(`巅峰对决需一次选满 ${peakLineupSize} 名英雄。`);
+  let next = base;
+  for (const hero of lineup) next = recordHero(next, hero);
+  return next;
+}
+
+export function recordHeroes(series: Series, lineup: readonly Hero[]): Series {
+  if (seriesWinner(series)) throw new Error("系列赛已结束。");
+  if (isPeak(series)) throw new Error("巅峰对决请使用五人阵容锁定。");
+  const max = consecutiveTurnCount(series);
+  if (max === 0) throw new Error("本局 BP 已完成，请先记录胜方。");
+  if (lineup.length < 1 || lineup.length > max) {
+    throw new Error(max > 1 ? `当前最多连续操作 ${max} 名英雄。` : "当前手次仅可操作 1 名英雄。");
+  }
+  let next = series;
+  for (const hero of lineup) next = recordHero(next, hero);
+  return next;
 }
 
 export function recordHero(series: Series, hero: Hero): Series {
@@ -136,7 +203,10 @@ export function restoreSeries(value: unknown): Series {
         !isTeam(value.blueTeam) || !Array.isArray(value.games) || value.games.length > value.bestOf) {
       return newSeries();
     }
-    let series = newSeries(value.bestOf, value.globalBP);
+    const peakOnly = value.peakOnly === true;
+    if (value.peakOnly !== undefined && typeof value.peakOnly !== "boolean") return newSeries();
+    if (peakOnly && (value.bestOf !== 7 || !value.globalBP || value.games.length > 1)) return newSeries();
+    let series = peakOnly ? newPeakSeries(value.blueTeam) : newSeries(value.bestOf, value.globalBP);
     for (const game of value.games) {
       if (!isObject(game) || !isTeam(game.blueTeam) || !isTeam(game.winner)) return newSeries();
       series = replayHistory({ ...series, blueTeam: game.blueTeam }, game.history);

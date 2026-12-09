@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  canChooseNextSide, currentTurns, finishGame, getScore, isPeak, newSeries, recordHero,
-  restoreSeries, seriesFormats, seriesWinner, unavailableReason, type BestOf, type Series, type Team,
+  canChooseNextSide, consecutiveTurnCount, currentTurns, finishGame, getScore, isPeak, newPeakSeries, newSeries,
+  peakLineupConflict, recordHero, recordHeroes, recordPeakLineup, restoreSeries, seriesFormats, seriesGameNumber,
+  seriesWinner, unavailableReason, type BestOf, type Series, type Team,
 } from "../src/series.ts";
 
 const hero = (id: number) => ({ id: String(id), name: `英雄${id}` });
@@ -136,6 +137,91 @@ test("only global BO7 at 3–3 enters a blind mirror draft", () => {
   s = finishGame(s, "B");
   assert.deepEqual(getScore(s), { A: 3, B: 4 });
   assert.deepEqual(restoreSeries(JSON.parse(JSON.stringify(s))), s);
+});
+
+test("standalone peak simulation starts at 3–3 game 7 and locks five mirror-capable picks per side atomically", () => {
+  const peak = newPeakSeries("B");
+  assert.equal(isPeak(peak), true);
+  assert.equal(seriesGameNumber(peak), 7);
+  assert.deepEqual(getScore(peak), { A: 3, B: 3 });
+  assert.equal(canChooseNextSide(peak), false);
+  assert.deepEqual(restoreSeries(JSON.parse(JSON.stringify(peak))), peak);
+
+  const blueFive = [581, 1005, 1006, 1007, 1008].map(hero);
+  assert.equal(peakLineupConflict(blueFive.slice(0, 1), hero(581)), null);
+  assert.equal(peakLineupConflict(blueFive.slice(0, 1), hero(582)), "己方已选其他形态");
+  assert.throws(() => recordPeakLineup(peak, "blue", blueFive.slice(0, 4)), /选满 5 名/);
+  assert.throws(() => recordPeakLineup(peak, "red", blueFive), /先锁定蓝方/);
+  assert.throws(() => recordPeakLineup(peak, "blue", [581, 582, 1006, 1007, 1008].map(hero)), /本局已选/);
+
+  const afterBlue = recordPeakLineup(peak, "blue", blueFive);
+  assert.equal(afterBlue.history.length, 5);
+  assert.throws(() => recordPeakLineup(afterBlue, "blue", blueFive), /已锁定/);
+
+  // Red can mirror every single hero Blue locked, including Yuanliu.
+  const afterRed = recordPeakLineup(afterBlue, "red", blueFive);
+  assert.equal(afterRed.history.length, 10);
+  assert.deepEqual(
+    afterRed.history.filter(a => a.side === "red").map(a => a.heroId),
+    blueFive.map(h => h.id),
+  );
+  assert.deepEqual(restoreSeries(JSON.parse(JSON.stringify(afterRed))), afterRed);
+
+  const settled = finishGame(afterRed, "A");
+  assert.equal(seriesWinner(settled), "A");
+  assert.deepEqual(getScore(settled), { A: 4, B: 3 });
+  assert.equal(isPeak(settled), false);
+  assert.deepEqual(restoreSeries(JSON.parse(JSON.stringify(settled))), settled);
+
+  // Invalid peakOnly saves are rejected atomically.
+  for (const bad of [
+    { ...peak, bestOf: 5 },
+    { ...peak, globalBP: false },
+    { ...peak, peakOnly: "yes" },
+    { ...settled, games: [...settled.games, settled.games[0]] },
+  ]) {
+    assert.deepEqual(restoreSeries(bad), newSeries());
+  }
+});
+
+test("ordinary double-pick blocks support atomic 1-or-2 hero commits and enforce rules", () => {
+  let s = newSeries(3, true);
+  const expectedCounts = [
+    1, 1, 1, 1,       // phase 0 bans: B R B R
+    1, 2, 1, 2, 1, 1, // phase 1 picks: B [R,R] [B,B] R
+    1, 1, 1, 1, 1, 1, // phase 2 bans: R B R B R B
+    1, 2, 1, 1,       // phase 3 picks: R [B,B] R
+  ];
+  for (const [index, expected] of expectedCounts.entries()) {
+    assert.equal(consecutiveTurnCount(s), expected, `turn ${index + 1}`);
+    s = recordHero(s, hero(2000 + index));
+  }
+  assert.equal(consecutiveTurnCount(s), 0);
+
+  // Start at turn 6 (index 5, Red double-pick).
+  let draft = newSeries(3, true);
+  for (let i = 0; i < 5; i++) draft = recordHero(draft, hero(3000 + i));
+  assert.equal(consecutiveTurnCount(draft), 2);
+  // Reject duplicate hero or two Yuanliu forms atomically.
+  assert.throws(() => recordHeroes(draft, [hero(581), hero(582)]), /本局已选/);
+  assert.throws(() => recordHeroes(draft, [hero(3100), hero(3100)]), /本局已选/);
+  assert.throws(() => recordHeroes(draft, [hero(3100), hero(3101), hero(3102)]), /最多连续操作 2/);
+  assert.equal(draft.history.length, 5);
+
+  // Commit Red's 2 picks atomically -> jumps straight to index 7 (Blue double-pick).
+  draft = recordHeroes(draft, [hero(581), hero(3101)]);
+  assert.equal(draft.history.length, 7);
+  assert.equal(consecutiveTurnCount(draft), 2);
+  // Blue can still commit 1 hero first, leaving 1 remaining pick.
+  draft = recordHeroes(draft, [hero(3102)]);
+  assert.equal(draft.history.length, 8);
+  assert.equal(consecutiveTurnCount(draft), 1);
+  assert.throws(() => recordHeroes(draft, [hero(3103), hero(3104)]), /仅可操作 1 名/);
+  draft = recordHeroes(draft, [hero(3103)]);
+  assert.equal(draft.history.length, 9);
+  assert.deepEqual(restoreSeries(JSON.parse(JSON.stringify(draft))), draft);
+  // Peak mode rejects recordHeroes.
+  assert.throws(() => recordHeroes(newPeakSeries(), [hero(100)]), /五人阵容锁定/);
 });
 
 test("legacy arrays migrate to a new BO3; damaged or impossible saves reset atomically", () => {

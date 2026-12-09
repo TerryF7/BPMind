@@ -1,0 +1,80 @@
+import { connectionHeaders, type ModelConnection } from "./modelConnection.ts";
+import type { Catalog } from "./catalog.ts";
+import { phaseNames } from "./draft.ts";
+import { currentTurns, isPeak, teamOnSide, unavailableReason, type Series } from "./series.ts";
+
+export function adviceContext(series: Series, catalog: Catalog | null) {
+  const turn = currentTurns(series)[series.history.length];
+  if (!turn || !catalog || isPeak(series)) return null;
+  return {
+    game: series.games.length + 1,
+    turn: series.history.length + 1,
+    side: turn.side,
+    team: teamOnSide(series.blueTeam, turn.side),
+    kind: turn.kind,
+    phase: phaseNames[turn.phase],
+    bestOf: series.bestOf,
+    globalBP: series.globalBP,
+    gameVersion: catalog.gameVersion || "未知",
+    history: series.history.map(({ side, kind, heroId, hero }) => ({ side, kind, heroId, hero })),
+    legalHeroes: catalog.heroes
+      .filter(hero => !hero.scopeNote && !unavailableReason(series, hero))
+      .map(({ id, name, roles, lanes }) => ({ id, name, roles, lanes })),
+  };
+}
+
+export type AdviceContext = NonNullable<ReturnType<typeof adviceContext>>;
+type Message = { role: "user" | "assistant"; content: string };
+
+export type LookupEvidence = {
+  callId: string;
+  lane: string | null;
+  heroes: { id: string; name: string; lanes: string[] }[];
+  unknownLaneCount: number;
+};
+export type AssistantReply = { reply: string; evidence?: LookupEvidence };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function readAssistantReply(body: unknown, context: AdviceContext): AssistantReply {
+  if (!isRecord(body) || typeof body.reply !== "string" || !body.reply.trim()) {
+    throw new Error("本地 AI 服务未能返回回复，请重试。");
+  }
+  const reply = body.reply.trim();
+  if (body.evidence == null) return { reply };
+  const evidence = body.evidence;
+  const mismatch = "工具结果与提问时的局面不一致，请重试。";
+  if (!isRecord(evidence) || typeof evidence.callId !== "string" || !evidence.callId.trim() ||
+      (evidence.lane !== null && (typeof evidence.lane !== "string" || !evidence.lane.trim())) ||
+      !Array.isArray(evidence.heroes)) throw new Error(mismatch);
+
+  const { lane, callId } = evidence;
+  const heroes = context.legalHeroes.filter(hero => lane === null || hero.lanes?.includes(lane))
+    .map(({ id, name, lanes }) => ({ id, name, lanes: lanes ?? [] }));
+  const unknownLaneCount = context.legalHeroes.filter(hero => !hero.lanes?.length).length;
+  if (evidence.unknownLaneCount !== unknownLaneCount || evidence.heroes.length !== heroes.length ||
+      !evidence.heroes.every((item: unknown, index) => {
+        const expected = heroes[index];
+        return isRecord(item) && item.id === expected.id && item.name === expected.name &&
+          Array.isArray(item.lanes) && item.lanes.length === expected.lanes.length &&
+          item.lanes.every((value, i) => value === expected.lanes[i]);
+      })) throw new Error(mismatch);
+  return { reply, evidence: { callId, lane, heroes, unknownLaneCount } };
+}
+
+export async function askAssistant(context: AdviceContext, messages: Message[], signal: AbortSignal, connection?: ModelConnection | null): Promise<AssistantReply> {
+  const response = await fetch("/api/ai/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...connectionHeaders(connection) },
+    cache: "no-store", redirect: "error",
+    body: JSON.stringify({ context, messages }),
+    signal,
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(typeof body?.detail === "string" ? body.detail : "本地 AI 服务未能返回回复，请重试。");
+  }
+  return readAssistantReply(body, context);
+}
