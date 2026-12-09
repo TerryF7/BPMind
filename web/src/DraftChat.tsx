@@ -1,0 +1,107 @@
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { CornerDownLeft, MessagesSquare } from "lucide-react";
+import { adviceContext, askAssistant, type AssistantReply, type LookupEvidence } from "./advice";
+import type { Catalog } from "./catalog";
+import type { ModelConnection } from "./modelConnection";
+import { isPeak, type Series } from "./series";
+
+type Exchange = { label: string; question: string; answer?: AssistantReply; error?: string };
+
+function EvidenceDetails({ evidence }: { evidence: LookupEvidence }) {
+  return <details className="ai-evidence">
+    <summary>查看依据 · {evidence.heroes.length} 名{evidence.lane || ""}英雄</summary>
+    <p>本手禁选规则 · 官网英雄图鉴</p>
+    {evidence.heroes.length > 0 && <ul aria-label="工具候选名单" tabIndex={evidence.heroes.length > 5 ? 0 : undefined}>
+      {evidence.heroes.map(hero => <li key={hero.id}>
+        <span><strong>{hero.name}</strong> <small>ID {hero.id}</small></span>
+        <span>{hero.lanes.join(" / ") || "分路未收录"}</span>
+      </li>)}
+    </ul>}
+    {evidence.unknownLaneCount > 0 && <p>本手合法候选中有 {evidence.unknownLaneCount} 名英雄的分路未收录。</p>}
+    <p>工具调用 <code>{evidence.callId}</code></p>
+  </details>;
+}
+
+export function DraftChat({ active, connection, series, catalog }: {
+  active: boolean; connection: ModelConnection | null; series: Series; catalog: Catalog | null;
+}) {
+  const inputId = useId();
+  const context = useMemo(() => active ? adviceContext(series, catalog) : null, [active, series, catalog]);
+  const [question, setQuestion] = useState("");
+  const [exchanges, setExchanges] = useState<Exchange[]>([]);
+  const request = useRef<AbortController | null>(null);
+  const transcript = useRef<HTMLDivElement>(null);
+  const canAsk = Boolean(active && connection && context?.legalHeroes.length);
+
+  useEffect(() => () => request.current?.abort(), [canAsk, connection?.id]);
+  useEffect(() => {
+    if (active && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [exchanges, active]);
+
+  const label = context ? `第 ${context.game} 局 · 第 ${context.turn} 手 · ${context.side === "blue" ? "蓝方" : "红方"}${context.kind === "ban" ? "禁用" : "选人"}` : "";
+  const waiting = exchanges.some(item => !item.answer && !item.error);
+  async function send(text: string) {
+    if (!text || !canAsk || !context || !connection || request.current) return;
+    const messages: { role: "user" | "assistant"; content: string }[] = [];
+    for (const previous of exchanges.filter(item => item.answer).slice(-3)) {
+      messages.push({ role: "user", content: `${previous.label}：${previous.question}` },
+        { role: "assistant", content: previous.answer!.reply.slice(0, 4000) });
+    }
+    messages.push({ role: "user", content: text });
+    const exchange = { label, question: text };
+    const controller = new AbortController();
+    request.current = controller;
+    setExchanges(items => [...items, exchange]);
+    const update = (result: Partial<Exchange>) =>
+      setExchanges(items => items.map(item => item === exchange ? { ...item, ...result } : item));
+    try {
+      const answer = await askAssistant(context, messages, controller.signal, connection);
+      if (!controller.signal.aborted) update({ answer });
+      else update({ error: "提问已中止。" });
+    } catch (error) {
+      update({ error: controller.signal.aborted ? "提问已中止。" : error instanceof Error ? error.message : "提问失败，请重试。" });
+    } finally {
+      request.current = null;
+    }
+  }
+
+  const notice = isPeak(series) ? "巅峰对决盲选期间暂停聊天。"
+    : !catalog ? "正在读取英雄图鉴。"
+    : !context ? "本局 BP 已完成。"
+    : !context.legalHeroes.length ? "本手没有可操作的英雄。" : "";
+  return <section className="ai-section draft-chat panel" aria-labelledby="draft-chat-title">
+    <header className="draft-chat-head"><h2 id="draft-chat-title"><MessagesSquare size={16} aria-hidden="true"/>BP 聊天</h2>
+      {label && <small className="ai-meta-pill">{label}</small>}
+    </header>
+    {notice && <p className="ai-notice">{notice}</p>}
+    <div ref={transcript} className="ai-transcript" role="log" aria-label="本局对话">
+      {exchanges.map((item, i) => <div className="ai-exchange" key={i}>
+        <small>{item.label}</small><p className="ai-question">{item.question}</p>
+        {item.answer?.reply || item.error
+          ? <p className="ai-reply">{item.answer?.reply || item.error}</p>
+          : <p className="ai-reply ai-reply-pending" role="status">
+              <span>正在回复</span>
+              <span className="ai-thinking-dots" aria-hidden="true"><i/><i/><i/></span>
+            </p>}
+        {item.answer?.evidence && <EvidenceDetails evidence={item.answer.evidence}/>}
+      </div>)}
+    </div>
+    <form className="ai-compose" onSubmit={event => {
+      event.preventDefault();
+      if (!canAsk || waiting || !question.trim()) return;
+      void send(question.trim());
+      setQuestion("");
+    }}>
+      <label htmlFor={inputId} className="visually-hidden">询问 BP 建议</label>
+      <input id={inputId} name="question" type="text" maxLength={1500} value={question}
+        placeholder="询问当前局面的 BP 建议…" onChange={event => setQuestion(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) {
+            event.preventDefault();
+          }
+        }}
+        disabled={!canAsk}/>
+      <button type="submit" aria-label="发送问题" disabled={!canAsk || !question.trim() || waiting}><CornerDownLeft size={16} aria-hidden="true"/></button>
+    </form>
+  </section>;
+}

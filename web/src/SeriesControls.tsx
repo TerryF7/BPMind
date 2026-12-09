@@ -2,9 +2,10 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { ArrowLeftRight, ChevronDown, Flag, History, Trophy } from "lucide-react";
 import type { Hero } from "./catalog";
 import { DraftBoard } from "./DraftBoard";
+import { SettingsSwitch } from "./SettingsSwitch";
 import { PeakBoard } from "./PeakBoard";
 import {
-  currentTurns, getScore, isPeak, seriesFormats, seriesWinner, teamOnSide, type BestOf, type Series, type Team,
+  currentTurns, getScore, isPeak, seriesFormats, seriesGameNumber, seriesWinner, teamOnSide, type BestOf, type Series, type Team,
 } from "./series";
 import "./series.css";
 
@@ -18,23 +19,24 @@ type Props = {
 
 const teams: readonly Team[] = ["A", "B"];
 
-function GameResults({ games, heroes }: Pick<Series, "games"> & Pick<Props, "heroes">) {
-  const cumulative = { A: 0, B: 0 };
+function GameResults({ games, peakOnly, heroes }: Pick<Series, "games" | "peakOnly"> & Pick<Props, "heroes">) {
+  const cumulative = peakOnly ? { A: 3, B: 3 } : { A: 0, B: 0 };
   return <ul className="series-results" role="list" aria-label="已结束的小局">
     {games.map((game, index) => {
       cumulative[game.winner] += 1;
+      const gameNo = peakOnly ? 7 : index + 1;
       const peak = game.history.every(action => action.kind === "pick");
       return <li key={index}><details>
         <summary>
-          <span>第 {index + 1} 局</span><strong>{game.winner} 队胜</strong>
+          <span>第 {gameNo} 局</span><strong>{game.winner} 队胜</strong>
           <span className="series-game-score" aria-label={`A 队 ${cumulative.A} 比 B 队 ${cumulative.B}`}>
             {cumulative.A} : {cumulative.B}
           </span><ChevronDown size={13} aria-hidden="true"/>
         </summary>
         <div className="series-recap">
           <p className="series-recap-label"><History size={13} aria-hidden="true"/>BP 回顾</p>
-          {peak ? <PeakBoard series={game} heroes={heroes}/> :
-            <DraftBoard history={game.history} heroes={heroes} blueTeam={game.blueTeam} recapGame={index + 1}/>}
+          {peak ? <PeakBoard series={game} heroes={heroes} recap/> :
+            <DraftBoard history={game.history} heroes={heroes} blueTeam={game.blueTeam} recapGame={gameNo}/>}
         </div>
       </details></li>;
     })}
@@ -48,8 +50,9 @@ export function SeriesControls({ series, heroes, onConfigure, onChooseSide, onFi
   const score = getScore(series);
   const winner = seriesWinner(series);
   const peak = !winner && isPeak(series);
+  const showPeakHint = !winner && series.bestOf === 7 && series.globalBP;
   const awaitingResult = !winner && series.history.length === currentTurns(series).length;
-  const gameNumber = series.games.length + 1;
+  const gameNumber = seriesGameNumber(series);
   const canChooseSide = !winner && series.history.length === 0;
   const previousGameNumber = useRef(gameNumber);
   const previewBlueTeam = pendingBlueTeam ?? series.blueTeam;
@@ -70,15 +73,12 @@ export function SeriesControls({ series, heroes, onConfigure, onChooseSide, onFi
   return <section className="series-panel" aria-label="系列赛">
     <div className="series-toolbar">
       <div className="series-settings">
-        <select className="series-format" aria-label="赛制" value={series.bestOf}
+        <select name="bestOf" className="series-format branded-select" aria-label="赛制" value={series.bestOf}
           onChange={event => onConfigure(Number(event.currentTarget.value) as BestOf, series.globalBP)}>
           {seriesFormats.map(format => <option key={format} value={format}>BO{format}</option>)}
         </select>
-        <label className="series-toggle">
-          <input type="checkbox" role="switch" {...{ switch: "" }} checked={series.globalBP}
-            onChange={event => onConfigure(series.bestOf, event.currentTarget.checked)}/>
-          <span className="series-toggle-track" aria-hidden="true"/><span>全局 BP</span>
-        </label>
+        <SettingsSwitch label="全局 BP" checked={series.globalBP}
+          onChange={enabled => onConfigure(series.bestOf, enabled)}/>
       </div>
       <div className="series-scoreline" role="group" aria-label="系列赛比分">
         {teams.map(team => {
@@ -97,7 +97,9 @@ export function SeriesControls({ series, heroes, onConfigure, onChooseSide, onFi
       <div className="series-match">
         <div className="series-game-state" aria-live="polite" aria-atomic="true">
           {winner ? <><Trophy size={15} aria-hidden="true"/><strong>{winner} 队赢得系列赛</strong></>
-            : <><strong>第 {gameNumber} 局</strong>{peak && <span>巅峰对决</span>}</>}
+            : <><strong>第 {gameNumber} 局</strong>
+              {peak ? <span className="series-peak-pill active">巅峰对决</span>
+                : showPeakHint && <span className="series-peak-pill">第 7 局巅峰对决</span>}</>}
         </div>
         {canChooseSide && <button ref={sideButton} type="button" className="series-swap" aria-haspopup="dialog"
           onClick={() => sideDialog.current?.showModal()}>
@@ -130,6 +132,6 @@ export function SeriesControls({ series, heroes, onConfigure, onChooseSide, onFi
       <div className="series-winner-options">{teams.map(team => <button type="button" key={team}
         className={series.blueTeam === team ? "blue" : "red"} onClick={() => onFinish(team)}>{team} 队获胜</button>)}</div>
     </div>}
-    {series.games.length > 0 && <GameResults games={series.games} heroes={heroes}/>}
+    {series.games.length > 0 && <GameResults games={series.games} peakOnly={series.peakOnly} heroes={heroes}/>}
   </section>;
 }

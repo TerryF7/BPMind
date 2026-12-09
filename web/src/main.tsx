@@ -2,22 +2,37 @@ import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   BookOpen, Check, Flag,
-  Grid2X2, LayoutDashboard, Monitor, RotateCcw, Route, X,
+  Grid2X2, LayoutDashboard, MessagesSquare, Monitor, RotateCcw, Swords, X,
 } from "lucide-react";
 import { phaseNames, turns } from "./draft";
-import { currentTurns, finishGame, isPeak, newSeries, recordHero, restoreSeries, seriesWinner, teamOnSide, unavailableReason, type BestOf, type Team } from "./series";
+import {
+  consecutiveTurnCount, currentTurns, finishGame, isPeak, newPeakSeries, newSeries, peakLineupConflict, peakLineupSize,
+  recordHero, recordHeroes, recordPeakLineup, restoreSeries, seriesWinner, teamOnSide, unavailableReason,
+  type BestOf, type Side, type Team,
+} from "./series";
 import { fetchCatalog, type Catalog, type Hero } from "./catalog";
 import { HeroPool } from "./HeroPool";
 import { DraftBoard } from "./DraftBoard";
 import { GamePicker } from "./GamePicker";
 import { PeakBoard } from "./PeakBoard";
 import { SeriesControls } from "./SeriesControls";
+import { AiAssistant, DraftAssistantNotice } from "./AiAssistant";
+import { DraftChat } from "./DraftChat";
+import { DraftInsights } from "./DraftInsights";
+import { useDraftAnalysis } from "./useDraftAnalysis";
+import { localAssistant, useAssistantSettings } from "./useAssistantSettings";
+import { lightDismissHandlers, lightDismissProps } from "./dialogDismiss";
 import "./style.css";
 
 const storageKey = "bpmind:kpl-2026-01:series:v1";
 const sideName = { blue: "蓝方", red: "红方" };
 const kindName = { ban: "禁用", pick: "选择" };
-const pageName = { draft: "BP 模拟", heroes: "英雄图鉴" };
+const pageName = { draft: "BP 模拟", heroes: "英雄图鉴", ai: "AI 辅助" };
+
+function currentPage(): keyof typeof pageName {
+  const hash = location.hash.slice(1);
+  return hash === "heroes" || hash === "ai" ? hash : "draft";
+}
 
 function loadSeries() {
   try {
@@ -29,9 +44,12 @@ function loadSeries() {
 
 function App() {
   const [series, setSeries] = useState(loadSeries);
-  const [restartWith, setRestartWith] = useState<{bestOf: BestOf; globalBP: boolean} | null>(null);
-  const [tab, setTab] = useState<keyof typeof pageName>("draft");
-  const [selected, setSelected] = useState<Hero | null>(null);
+  const [seriesSession, setSeriesSession] = useState(0);
+  const [restartWith, setRestartWith] = useState<{ bestOf: BestOf; globalBP: boolean; peakOnly?: boolean } | null>(null);
+  const [tab, setTab] = useState(currentPage);
+  const [selected, setSelected] = useState<Hero[]>([]);
+  const [peakDraft, setPeakDraft] = useState<Hero[]>([]);
+  const [peakRevealLocked, setPeakRevealLocked] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [catalogFailed, setCatalogFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -44,11 +62,16 @@ function App() {
   const current = schedule[history.length];
   const winner = seriesWinner(series);
   const peak = isPeak(series);
-  const canUndo = history.length > 0 && !(peak && (history.length === 5 || !current));
+  const consecutive = !peak ? consecutiveTurnCount(series) : 0;
+  const doublePick = consecutive === 2;
+  const peakBlueLocked = peak && history.length >= peakLineupSize;
+  const peakComplete = peak && history.length >= peakLineupSize * 2;
+  const peakActiveSide: Side | null = !peak || peakComplete ? null : peakBlueLocked ? "red" : "blue";
+  const canUndo = history.length > 0 && !peak;
   const heroes = new Map(catalog?.heroes.map(h => [h.id, h]));
 
   useEffect(() => {
-    document.title = `BPMind · ${pageName[tab]}`;
+    document.title = `${pageName[tab]} · BPMind`;
   }, [tab]);
 
   useEffect(() => {
@@ -67,20 +90,103 @@ function App() {
   }, [series]);
 
   function clearSelection() {
-    setSelected(null);
+    setSelected([]);
     setError("");
   }
 
   function configure(bestOf: BestOf, globalBP: boolean) {
     if (bestOf === series.bestOf && globalBP === series.globalBP) return;
+    if (series.peakOnly) {
+      if (!history.length && !series.games.length && !peakDraft.length) {
+        setSeries({ ...newSeries(bestOf, globalBP), blueTeam: series.blueTeam });
+        setPeakDraft([]);
+        setPeakRevealLocked(false);
+        clearSelection();
+      } else {
+        setRestartWith({ bestOf, globalBP });
+        reset.current?.showModal();
+      }
+      return;
+    }
     const replayed = restoreSeries({ ...series, bestOf, globalBP });
     if (replayed.games.length === series.games.length && replayed.history.length === history.length) {
       setSeries(replayed);
+      setPeakDraft([]);
+      setPeakRevealLocked(false);
       clearSelection();
     } else {
-      setRestartWith({bestOf, globalBP});
+      setRestartWith({ bestOf, globalBP });
       reset.current?.showModal();
     }
+  }
+
+  function startPeakSimulation() {
+    if (peak) return;
+    if (!history.length && !series.games.length && !series.peakOnly) {
+      setSeries(newPeakSeries(series.blueTeam));
+      setPeakDraft([]);
+      setPeakRevealLocked(false);
+      clearSelection();
+      return;
+    }
+    setRestartWith({ bestOf: 7, globalBP: true, peakOnly: true });
+    reset.current?.showModal();
+  }
+
+  function returnToRegular() {
+    if (!series.peakOnly) return;
+    if (!history.length && !series.games.length && !peakDraft.length) {
+      setSeries({ ...newSeries(7, true), blueTeam: series.blueTeam });
+      setPeakDraft([]);
+      setPeakRevealLocked(false);
+      clearSelection();
+      return;
+    }
+    setRestartWith({ bestOf: 7, globalBP: true });
+    reset.current?.showModal();
+  }
+
+  function togglePeakHero(hero: Hero) {
+    setError("");
+    setPeakDraft(prev => {
+      if (prev.some(item => item.id === hero.id)) return prev.filter(item => item.id !== hero.id);
+      if (prev.length >= peakLineupSize || peakLineupConflict(prev, hero)) return prev;
+      return [...prev, hero];
+    });
+  }
+
+  function removePeakHero(heroId: string) {
+    setError("");
+    setPeakDraft(prev => prev.filter(item => item.id !== heroId));
+  }
+
+  function confirmPeakLineup() {
+    if (!peakActiveSide) return;
+    try {
+      const lineup = peakDraft.map(hero => {
+        const official = heroes.get(hero.id);
+        if (!official || official.scopeNote) throw new Error("所选阵容包含不在本局候选中的英雄。");
+        return official;
+      });
+      const next = recordPeakLineup(series, peakActiveSide, lineup);
+      setSeries(next);
+      setPeakDraft([]);
+      clearSelection();
+      if (next.history.length === schedule.length) {
+        requestAnimationFrame(() => document.getElementById("game-result")?.focus());
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : "无法锁定巅峰对决阵容。"); }
+  }
+
+  function reopenPeakBlue() {
+    if (!peak || !peakBlueLocked || peakComplete || !peakRevealLocked) return;
+    const restored = series.history
+      .slice(0, peakLineupSize)
+      .map(action => heroes.get(action.heroId))
+      .filter((hero): hero is Hero => !!hero);
+    setSeries({ ...series, history: [] });
+    setPeakDraft(restored);
+    clearSelection();
   }
 
   function chooseSide(blueTeam: Team) {
@@ -92,8 +198,36 @@ function App() {
   function settle(team: Team) {
     try {
       setSeries(finishGame(series, team));
+      setPeakDraft([]);
+      setPeakRevealLocked(false);
       clearSelection();
     } catch (e) { setError(e instanceof Error ? e.message : "无法确认本局胜方。"); }
+  }
+
+  function toggleDraftHero(hero: Hero) {
+    setError("");
+    setSelected(prev => {
+      if (prev.some(item => item.id === hero.id)) return prev.filter(item => item.id !== hero.id);
+      if (prev.length >= consecutive || unavailableReason(series, hero) || peakLineupConflict(prev, hero)) return prev;
+      return [...prev, hero];
+    });
+  }
+
+  function confirmDoublePick() {
+    if (!selected.length) return;
+    try {
+      const lineup = selected.map(hero => {
+        const official = heroes.get(hero.id);
+        if (!official || official.scopeNote) throw new Error("该条目不在本局推演候选中。");
+        return official;
+      });
+      const next = recordHeroes(series, lineup);
+      setSeries(next);
+      clearSelection();
+      if (next.history.length === schedule.length) {
+        requestAnimationFrame(() => document.getElementById("game-result")?.focus());
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : "无法记录该行动。"); }
   }
 
   function record(hero: Hero) {
@@ -115,70 +249,145 @@ function App() {
     clearSelection();
   }
 
+  useEffect(() => {
+    const restorePage = () => {
+      if (location.hash === "#content") return;
+      setSelected([]);
+      setTab(currentPage());
+    };
+    window.addEventListener("popstate", restorePage);
+    return () => window.removeEventListener("popstate", restorePage);
+  }, []);
+
   function navigate(next: typeof tab) {
-    setSelected(null);
+    setSelected([]);
+    if (tab !== next) window.history.pushState(null, "", "#" + next);
     setTab(next);
   }
 
-  const library = catalog ? <HeroPool key={`${tab}-${series.games.length}-${peak ? current?.side : ""}`} catalog={catalog} browse={tab === "heroes"} selected={selected} onSelect={setSelected}
-    unavailable={hero => unavailableReason(series, hero)} actionLabel={current ? `确认${kindName[current.kind]}` : undefined}
-    turnLabel={current && `${sideName[current.side]} · ${teamOnSide(series.blueTeam, current.side)} 队${current.kind === "ban" ? "禁用" : "选人"}`}
+  const assistant = useAssistantSettings(tab);
+  const draftVisible = tab === "draft" && !winner;
+  const draftAI = localAssistant && assistant.enabled && draftVisible;
+  const analysis = useDraftAnalysis({
+    series, catalog, session: seriesSession, connection: assistant.connection,
+    active: draftAI && assistant.visible,
+    recommendations: assistant.features.recommendations, winEstimate: assistant.features.winEstimate,
+  });
+  const chatOpen = draftAI && assistant.features.chat;
+  const showInsights = draftAI && !!catalog && !!assistant.connection &&
+    (assistant.features.recommendations || assistant.features.winEstimate);
+  const showDraftAI = showInsights || chatOpen;
+
+  const library = catalog ? <HeroPool key={`${tab}-${series.games.length}-${series.peakOnly ? "peak" : "std"}-${peak ? (peakActiveSide ?? "done") : ""}`} catalog={catalog} browse={tab === "heroes"}
+    selected={doublePick ? null : (selected[0] ?? null)} onSelect={hero => { setSelected(hero ? [hero] : []); setError(""); }}
+    recommendations={draftAI && assistant.features.recommendations ? analysis.recommendations : undefined}
+    unavailable={hero => peak && !peakComplete ? peakLineupConflict(peakDraft, hero)
+      : unavailableReason(series, hero) ?? (doublePick ? peakLineupConflict(selected, hero) : null)}
+    actionKind={peak ? "pick" : current?.kind}
+    actionLabel={!peak && !doublePick && current ? `确认${kindName[current.kind]}` : undefined}
+    turnLabel={peak && peakActiveSide
+      ? `${sideName[peakActiveSide]} · ${teamOnSide(series.blueTeam, peakActiveSide)} 队盲选 5 人`
+      : doublePick && current
+        ? `${sideName[current.side]} · ${teamOnSide(series.blueTeam, current.side)} 队本轮 2 连选`
+        : current && `${sideName[current.side]} · ${teamOnSide(series.blueTeam, current.side)} 队${current.kind === "ban" ? "禁用" : "选人"}`}
+    multiSelect={peak && peakActiveSide ? {
+      picked: peakDraft,
+      max: peakLineupSize,
+      onToggle: togglePeakHero,
+      onClear: () => setPeakDraft([]),
+      onConfirmLineup: confirmPeakLineup,
+      confirmLabel: peakActiveSide === "blue" ? "锁定蓝方 5 人阵容" : "锁定红方并揭晓双方",
+      sideLabel: `${sideName[peakActiveSide]} · ${teamOnSide(series.blueTeam, peakActiveSide)} 队`,
+    } : doublePick && current ? {
+      picked: selected,
+      min: 1,
+      max: 2,
+      onToggle: toggleDraftHero,
+      onClear: clearSelection,
+      onConfirmLineup: confirmDoublePick,
+      confirmLabel: selected.length === 2 ? "确认连选 2 名" : "确认选择",
+      sideLabel: `${sideName[current.side]} · ${teamOnSide(series.blueTeam, current.side)} 队`,
+      emptyPrompt: "本轮可连续点选 2 名英雄（也可先选 1 名确认）",
+      keepUndo: true,
+    } : undefined}
     onConfirm={record} onUndo={canUndo ? undo : undefined}/>
-    : <section className="panel catalog-status" aria-live="polite"><Grid2X2 size={24}/>
+    : <section className="panel catalog-status" aria-live="polite"><Grid2X2 size={24} aria-hidden="true"/>
       <h2>{catalogFailed ? "本地英雄图鉴不可用" : "正在加载英雄图鉴…"}</h2>
-      {catalogFailed && <><p>在项目根目录运行 README 中的英雄资料同步命令，再重新加载。</p><button className="quiet" onClick={() => { setCatalogFailed(false); setAttempt(n => n + 1); }}>重新加载</button></>}
-      {tab === "draft" && canUndo && <button className="text-button" onClick={undo}>撤销上一手</button>}
+      {catalogFailed && <><p>在项目根目录运行 README 中的英雄资料同步命令，再重新加载。</p><button type="button" className="quiet" onClick={() => { setCatalogFailed(false); setAttempt(n => n + 1); }}>重新加载</button></>}
+      {tab === "draft" && canUndo && <button type="button" className="text-button" onClick={undo}>撤销上一手</button>}
     </section>;
 
   return <>
     <a className="skip" href="#content">跳至工作区</a>
     <header className="topbar"><div className="top-inner">
       <div className="brand"><img src={`${import.meta.env.BASE_URL}mark.svg`} alt="" width="32" height="32" /><span>BPMind</span></div>
-      <nav aria-label="主导航"><button className={tab === "draft" ? "active" : ""} aria-current={tab === "draft" ? "page" : undefined} onClick={() => navigate("draft")}><LayoutDashboard size={15} />{pageName.draft}</button>
-        <button className={tab === "heroes" ? "active" : ""} aria-current={tab === "heroes" ? "page" : undefined} onClick={() => navigate("heroes")}><Grid2X2 size={15}/>{pageName.heroes}</button></nav>
-      <GamePicker/>
+      <nav aria-label="主导航"><button type="button" className={tab === "draft" ? "active" : ""} aria-current={tab === "draft" ? "page" : undefined} onClick={() => navigate("draft")}><LayoutDashboard size={15} aria-hidden="true" />{pageName.draft}</button>
+        <button type="button" className={tab === "ai" ? "active" : ""} aria-current={tab === "ai" ? "page" : undefined} onClick={() => navigate("ai")}><MessagesSquare size={15} aria-hidden="true"/>{pageName.ai}</button>
+        <button type="button" className={tab === "heroes" ? "active" : ""} aria-current={tab === "heroes" ? "page" : undefined} onClick={() => navigate("heroes")}><Grid2X2 size={15} aria-hidden="true"/>{pageName.heroes}</button></nav>
+      <GamePicker season={catalog?.season} gameVersion={catalog?.gameVersion}/>
     </div></header>
-    <main id="content" className="workspace">
-      <div className="page-heading"><div><h1>{pageName[tab]}</h1>
-        <p>{["王者荣耀 · 国服", catalog?.season, catalog?.gameVersion].filter(Boolean).join(" · ")}</p></div>
-        {tab === "draft" && <div className="page-actions"><button className="quiet" onClick={() => rules.current?.showModal()}><BookOpen size={15} />规则说明</button>
-          <button className="quiet" disabled={!history.length && !series.games.length} onClick={() => { setRestartWith(null); reset.current?.showModal(); }}><RotateCcw size={15} />重新开始</button></div>}
+    <main id="content" className="workspace" tabIndex={-1}>
+      <div className="page-heading"><h1>{pageName[tab]}</h1>
+        {tab === "draft" && <div className="page-actions">
+          {!peak && <button type="button" className="quiet" onClick={startPeakSimulation}><Swords size={15} aria-hidden="true" />模拟巅峰对决</button>}
+          {series.peakOnly && !winner && <button type="button" className="quiet" onClick={returnToRegular}><LayoutDashboard size={15} aria-hidden="true" />返回常规局</button>}
+          <button type="button" className="quiet" onClick={() => rules.current?.showModal()}><BookOpen size={15} aria-hidden="true" />规则说明</button>
+          <button type="button" className="quiet" disabled={!history.length && !series.games.length && !peakDraft.length} onClick={() => { setRestartWith(null); reset.current?.showModal(); }}><RotateCcw size={15} aria-hidden="true" />重新开始</button></div>}
       </div>
       {tab === "draft" && <SeriesControls series={series} heroes={heroes} onConfigure={configure} onChooseSide={chooseSide} onFinish={settle}/>}
-      {tab === "draft" && !winner && (peak ? <PeakBoard series={series} heroes={heroes}/> :
-        <DraftBoard history={history} heroes={heroes} blueTeam={series.blueTeam} preview={selected}/>)}
-      {tab === "draft" && !winner && !peak && <section className="panel order-panel" aria-labelledby="order-title">
-        <h2 id="order-title"><Route size={17}/>禁选顺序</h2>
-        <ol className="order-list" role="list">{phaseNames.map((name, phase) => {
-          const steps = turns.filter(t => t.phase === phase);
-          const completed = history.filter(a => a.phase === phase).length;
-          const active = current?.phase === phase;
-          return <li key={name} className={active ? "active" : undefined}>
-            <div className="order-title"><strong>{name}</strong><span>{completed} / {steps.length}</span></div>
-            <div className="order-sides">{steps.map((t, i) => <span key={i}
-              className={`${t.side}${i < completed ? " played" : ""}`}
-              aria-current={active && i === completed ? "step" : undefined} title={sideName[t.side]}>
-              {sideName[t.side][0]}</span>)}</div>
-          </li>;
-        })}</ol>
-      </section>}
-      {tab === "heroes" ? library : !winner && <div className="draft-pool">
+      {tab === "draft" && !winner && (peak ? <PeakBoard series={series} heroes={heroes} draft={peakDraft}
+        revealLocked={peakRevealLocked} onToggleReveal={setPeakRevealLocked}
+        onRemoveDraft={removePeakHero} onReopenBlue={reopenPeakBlue}/> :
+        <DraftBoard history={history} heroes={heroes} blueTeam={series.blueTeam} previews={selected}/>)}
+      {tab === "heroes" && library}
+      {draftAI && <DraftAssistantNotice settings={assistant} onSettings={() => navigate("ai")}/>}
+      <div className="draft-ai-dock" hidden={!showDraftAI}>
+        {showInsights && <DraftInsights series={series} analysis={analysis}
+          recommendationsEnabled={assistant.features.recommendations}
+          winEstimateEnabled={assistant.features.winEstimate}/>}
+        <div className="draft-chat-slot" hidden={!chatOpen}>
+          <DraftChat key={`${seriesSession}-${series.games.length}-${assistant.connection?.id ?? ""}`}
+            active={chatOpen && assistant.visible} connection={assistant.connection} series={series} catalog={catalog}/>
+        </div>
+      </div>
+      {draftVisible && <div className="draft-workspace">
         {library}{error && <p className="error" role="alert">{error}</p>}
       </div>}
+      <div hidden={tab !== "ai"}><AiAssistant settings={assistant} active={tab === "ai" && assistant.visible}/></div>
       <footer><span><Monitor size={13} aria-hidden="true" />{persisted ? "BP 进度已保存到此浏览器" : "当前 BP 进度仅在本页保留"}</span><span>BPMind</span></footer>
     </main>
-    <dialog ref={rules} aria-labelledby="rules-title"><div className="dialog-body"><div className="dialog-head"><h2 id="rules-title"><Flag size={19} />禁选规则</h2><button className="icon-button" aria-label="关闭规则说明" onClick={() => rules.current?.close()}><X size={18} /></button></div>
+    <dialog ref={rules} aria-labelledby="rules-title" {...lightDismissProps} {...lightDismissHandlers()}><div className="dialog-body"><div className="dialog-head"><h2 id="rules-title"><Flag size={19} aria-hidden="true" />禁选规则</h2><button type="button" className="icon-button" aria-label="关闭规则说明" autoFocus onClick={() => rules.current?.close()}><X size={18} aria-hidden="true" /></button></div>
       <p>采用 2026 年 1 月版 KPL 规则中的普通局手序。双方各禁用 5 次、选择 5 次，共 20 手。</p>
       <ol className="rule-steps">{phaseNames.map((p, i) => <li key={p}><b>{p}</b><span>{turns.filter(t => t.phase === i).map(t => t.side === "blue" ? "蓝" : "红").join(" · ")}</span></li>)}</ol>
       <p>支持 BO1、BO3、BO5 和 BO7。本局第一手前可以交换两队的蓝红方，确认后应用到本局。</p>
       <p>开启全局 BP 后，一支队伍在之前小局选过的英雄，本队不能再选，对手也不能再禁。元流之子的职业形态可分别禁用，选用任一形态会占用整名英雄。</p>
-      <p>开启全局 BP 的 BO7 若打成 3 比 3，第七局进入巅峰对决。此前英雄全部开放，双方各盲选五名，可出现镜像阵容。本机按蓝方、红方顺序分别录入，双方锁定后揭晓。</p>
+      <p>开启全局 BP 的 BO7 打至第 7 局（3 比 3）必定进入巅峰对决。此前英雄全部解禁、无 Ban 位，双方各自直接盲选 5 名英雄并锁定，允许与对方镜像重复；默认盲选隐藏已锁阵容，也可开启「显示已锁阵容」方便单人复盘。支持在工作台顶部一键进入第 7 局巅峰对决模拟。</p>
       <a className="source-link" href="https://www.wangyoushe.com/info/Ejzlq" target="_blank" rel="noreferrer">查看赛事规则全文转载 ↗</a></div></dialog>
-    <dialog ref={reset} aria-labelledby="reset-title"><div className="dialog-body"><h2 id="reset-title">{restartWith ? "按新设置开始系列赛？" : "重新开始系列赛？"}</h2>
-      {restartWith && <p>已有禁选或赛果与新设置冲突。取消可继续当前系列赛。</p>}
-      <p>将清空本系列赛已结算的 {series.games.length} 局和当前局的 {history.length} 手记录，以 BO{restartWith?.bestOf ?? series.bestOf} 重新开始。</p>
-      <div className="dialog-actions"><button className="quiet" autoFocus onClick={() => reset.current?.close()}>取消</button>
-        <button className="primary" onClick={() => { setSeries(newSeries(restartWith?.bestOf ?? series.bestOf, restartWith?.globalBP ?? series.globalBP)); clearSelection(); navigate("draft"); reset.current?.close(); }}>清空并开始<Check size={16} /></button></div></div></dialog>
+    <dialog ref={reset} aria-labelledby="reset-title"><div className="dialog-body"><h2 id="reset-title">{
+      restartWith?.peakOnly ? "直接模拟第 7 局巅峰对决？"
+        : restartWith ? "按新设置开始系列赛？"
+        : series.peakOnly ? "重新开始巅峰对决？"
+        : "重新开始系列赛？"
+    }</h2>
+      {restartWith?.peakOnly ? <p>将清空当前系列赛进度，以 BO7 全局 BP（3 : 3）直接进入第 7 局巅峰对决，双方各自盲选 5 名英雄。</p>
+        : restartWith ? <>
+            <p>已有禁选或赛果与新设置冲突。取消可继续当前系列赛。</p>
+            <p>将清空当前记录，以 BO{restartWith.bestOf} 重新开始。</p>
+          </>
+        : series.peakOnly ? <p>将清空当前第 7 局巅峰对决阵容，重新开始双方 5 人盲选。</p>
+        : <p>将清空本系列赛已结算的 {series.games.length} 局和当前局的 {history.length} 手记录，以 BO{series.bestOf} 重新开始。</p>}
+      <div className="dialog-actions"><button type="button" className="quiet" autoFocus onClick={() => reset.current?.close()}>取消</button>
+        <button type="button" className="primary" onClick={() => {
+          const nextPeak = restartWith ? !!restartWith.peakOnly : !!series.peakOnly;
+          setSeries(nextPeak ? newPeakSeries(series.blueTeam)
+            : newSeries(restartWith?.bestOf ?? series.bestOf, restartWith?.globalBP ?? series.globalBP));
+          setPeakDraft([]);
+          setPeakRevealLocked(false);
+          setSeriesSession(n => n + 1);
+          clearSelection();
+          navigate("draft");
+          reset.current?.close();
+        }}>{restartWith?.peakOnly ? "进入巅峰对决" : "清空并开始"}<Check size={16} aria-hidden="true" /></button></div></div></dialog>
   </>;
 }
 
